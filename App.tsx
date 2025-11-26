@@ -1,7 +1,9 @@
+
 import React, { useState, useEffect } from 'react';
-import { DaySchedule, Task, Status } from './types';
+import { DaySchedule, Task, Status, Subject } from './types';
 import { initialSchedule } from './data/syllabus';
 import TaskCard from './components/TaskCard';
+import WeightAdjuster from './components/WeightAdjuster';
 import { Calendar, BookOpen, GraduationCap, ChevronLeft, ChevronRight, BarChart3 } from 'lucide-react';
 
 const App: React.FC = () => {
@@ -26,7 +28,6 @@ const App: React.FC = () => {
     const task = newSchedule[dayIndex].tasks.find(t => t.id === taskId);
     if (task) {
       task.actualMinutes = minutes;
-      // Auto-complete if time met? No, let user decide.
       setSchedule(newSchedule);
     }
   };
@@ -57,11 +58,8 @@ const App: React.FC = () => {
     if (taskIndex === -1) return;
 
     const task = currentDayTasks[taskIndex];
-    
-    // Calculate remaining time
-    const remainingTime = Math.max(30, task.estimatedMinutes - task.actualMinutes); // Minimum 30 mins deferral
+    const remainingTime = Math.max(30, task.estimatedMinutes - task.actualMinutes);
 
-    // Create new task for next day
     const newTask: Task = {
       ...task,
       id: `${task.id}-deferred-${Date.now()}`,
@@ -71,15 +69,70 @@ const App: React.FC = () => {
       status: Status.Pending
     };
 
-    // Mark current task as completed (or maybe partially done) in UI
-    // Here we just treat it as 'done for the day'
     task.status = Status.Completed; 
     task.details.push(`[Deferred ${remainingTime}m to next day]`);
 
-    // Add to next day
     newSchedule[dayIndex + 1].tasks.unshift(newTask);
-    
     setSchedule(newSchedule);
+  };
+
+  // --- INTENSITY ADJUSTMENT LOGIC ---
+  const handleIntensityAdjust = (subject: Subject, direction: 'increase' | 'decrease') => {
+    const newSchedule = [...schedule];
+    const currentDay = newSchedule[currentDayIdx];
+
+    if (direction === 'decrease') {
+      // PUSH LOGIC: Find the last task of this subject today and move it to tomorrow
+      if (currentDayIdx >= newSchedule.length - 1) {
+        alert("Cannot defer tasks from the last day.");
+        return;
+      }
+      
+      // Find index of the last incomplete task of this subject
+      // We iterate backwards to find the one at the bottom of the list
+      let taskToMoveIndex = -1;
+      for (let i = currentDay.tasks.length - 1; i >= 0; i--) {
+        const t = currentDay.tasks[i];
+        if (t.subject === subject && t.status !== Status.Completed) {
+          taskToMoveIndex = i;
+          break;
+        }
+      }
+
+      if (taskToMoveIndex !== -1) {
+        const [taskToMove] = currentDay.tasks.splice(taskToMoveIndex, 1);
+        // Add to the TOP of next day so it's prioritized
+        newSchedule[currentDayIdx + 1].tasks.unshift(taskToMove);
+        setSchedule(newSchedule);
+      } else {
+        alert(`No active ${subject} tasks to push!`);
+      }
+
+    } else {
+      // PULL LOGIC: Find the first task of this subject in FUTURE days and move it to today
+      let taskFound = false;
+      
+      // Look through future days sequentially
+      for (let d = currentDayIdx + 1; d < newSchedule.length; d++) {
+        const futureDay = newSchedule[d];
+        // Find the first occurrence of this subject that isn't completed
+        const taskIndex = futureDay.tasks.findIndex(t => t.subject === subject && t.status !== Status.Completed);
+        
+        if (taskIndex !== -1) {
+          const [taskToMove] = futureDay.tasks.splice(taskIndex, 1);
+          // Add to the BOTTOM of current day
+          currentDay.tasks.push(taskToMove);
+          taskFound = true;
+          break; // Only move one at a time per click to avoid chaos
+        }
+      }
+      
+      if (taskFound) {
+        setSchedule(newSchedule);
+      } else {
+        alert(`No more ${subject} tasks found in future schedules!`);
+      }
+    }
   };
 
   const currentDay = schedule[currentDayIdx];
@@ -88,12 +141,12 @@ const App: React.FC = () => {
   const totalEstimated = currentDay.tasks.reduce((acc, t) => acc + t.estimatedMinutes, 0);
   const totalActual = currentDay.tasks.reduce((acc, t) => acc + t.actualMinutes, 0);
   const completedTasks = currentDay.tasks.filter(t => t.status === Status.Completed).length;
-  const progressPercentage = Math.min(100, Math.round((totalActual / totalEstimated) * 100)) || 0;
+  const progressPercentage = Math.min(100, Math.round((totalActual / Math.max(1, totalEstimated)) * 100)) || 0;
 
   return (
-    <div className="min-h-screen pb-10">
+    <div className="min-h-screen pb-10 bg-stone-50">
       {/* Header */}
-      <header className="bg-white border-b border-stone-200 sticky top-0 z-10 shadow-sm">
+      <header className="bg-white border-b border-stone-200 sticky top-0 z-20 shadow-sm">
         <div className="max-w-md mx-auto px-4 py-4 flex justify-between items-center">
           <div>
             <h1 className="text-xl font-bold text-stone-800 flex items-center gap-2">
@@ -124,7 +177,7 @@ const App: React.FC = () => {
             <h2 className="font-bold text-stone-800 text-lg">{currentDay.dateLabel}</h2>
             <div className="text-xs text-stone-500 flex items-center justify-center gap-1">
                <Calendar size={12} />
-               <span>Focus Mode</span>
+               <span>{totalEstimated} mins planned</span>
             </div>
           </div>
           <button 
@@ -164,31 +217,38 @@ const App: React.FC = () => {
            </div>
         </div>
 
+        {/* Weight Adjuster */}
+        <WeightAdjuster 
+          currentDay={currentDay} 
+          allDays={schedule} 
+          onAdjust={handleIntensityAdjust} 
+        />
+
         {/* Task List */}
         <div className="space-y-4">
-          {currentDay.tasks.map((task) => (
-            <TaskCard 
-              key={task.id} 
-              task={task} 
-              onTimeUpdate={(id, min) => handleTimeUpdate(currentDayIdx, id, min)}
-              onStatusChange={(id, status) => handleStatusChange(currentDayIdx, id, status)}
-              onDefer={(id) => handleDefer(currentDayIdx, id)}
-            />
-          ))}
+          {currentDay.tasks.length > 0 ? (
+            currentDay.tasks.map((task) => (
+              <TaskCard 
+                key={task.id} 
+                task={task} 
+                onTimeUpdate={(id, min) => handleTimeUpdate(currentDayIdx, id, min)}
+                onStatusChange={(id, status) => handleStatusChange(currentDayIdx, id, status)}
+                onDefer={(id) => handleDefer(currentDayIdx, id)}
+              />
+            ))
+          ) : (
+            <div className="text-center py-12 text-stone-400 bg-white rounded-xl border border-stone-200 border-dashed">
+              <BookOpen size={48} className="mx-auto mb-4 opacity-20" />
+              <p className="text-sm font-medium">No tasks scheduled for today.</p>
+              <p className="text-xs mt-1">Use the adjuster above to pull tasks from future days.</p>
+            </div>
+          )}
         </div>
-
-        {/* Empty State / End of Day */}
-        {currentDay.tasks.length === 0 && (
-          <div className="text-center py-10 text-stone-400">
-            <BookOpen size={48} className="mx-auto mb-4 opacity-20" />
-            <p>No tasks scheduled for today.</p>
-          </div>
-        )}
         
         {/* Footer Stats */}
         <div className="mt-8 mb-4 p-4 bg-stone-100 rounded-xl flex items-center justify-center gap-2 text-stone-500 text-sm">
           <BarChart3 size={16} />
-          <span>Total revisions planned across 7 days</span>
+          <span>Good luck on your exams!</span>
         </div>
 
       </main>
